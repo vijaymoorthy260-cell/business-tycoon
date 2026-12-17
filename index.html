@@ -741,6 +741,46 @@ function joinOnlineGame(){
  onlinePeer.on('error',e=>onlineStatus('Connection error: '+e.type));
 }
 
+
+/* Consolidated PeerJS room IDs: use the PeerJS-generated ID, not a custom short ID.
+   Public PeerJS cloud servers can reject caller-chosen short IDs. */
+function hostOnlineGame(){
+ if(typeof Peer==='undefined'){onlineStatus('PeerJS could not load. Check your internet connection and reload.');return;}
+ disconnectOnline();
+ onlineRole='host';localPlayerId=0;onlinePeers=new Map();onlineRoster=[];
+ onlineHostName=(document.getElementById('onlineHostName')?.value||'Host').trim().slice(0,18)||'Host';
+ onlineLocalName=onlineHostName;
+ onlineRoster.push({id:0,name:onlineHostName,connected:true,token:'host',kicked:false});
+ onlineRoomId='';onlineRoomKey='';
+ onlinePeer=new Peer();onlineStatus('Requesting a PeerJS room ID…');
+ onlinePeer.on('open',id=>{
+   onlineRoomId=id;onlineRoomKey=id;
+   const e=document.getElementById('hostRoomCode');
+   if(e)e.innerHTML='Room ID: <strong style="font-size:1.15em;word-break:break-all">'+onlineEscape(id)+'</strong> <button class="secondary" onclick="navigator.clipboard?.writeText('+JSON.stringify(id)+')">Copy ID</button><p>Share this full PeerJS ID with friends.</p>';
+   onlineStatus('Room ready. Share the PeerJS ID.');onlineRenderLobby();onlineEnsureTools();
+ });
+ onlinePeer.on('connection',conn=>{
+   onlinePeers.set(conn.peer,conn);
+   conn.on('data',m=>onlineHostHandle(conn,m));
+   conn.on('close',()=>{
+     const pl=onlineRoster.find(x=>x.peerId===conn.peer);
+     if(pl){pl.connected=false;onlinePeers.delete(conn.peer);onlineBroadcast({type:'roster',roster:onlineRosterPayload()});onlineRenderLobby();}
+   });
+ });
+ onlinePeer.on('error',e=>onlineStatus('PeerJS error: '+(e.type||e.message||'connection failed')));
+}
+function joinOnlineGame(){
+ const id=(document.getElementById('joinRoomCode')?.value||'').trim();
+ const name=(document.getElementById('onlineGuestName')?.value||'Player').trim().slice(0,18)||'Player';
+ if(!id){onlineStatus('Paste the host PeerJS room ID.');return;}
+ if(typeof Peer==='undefined'){onlineStatus('PeerJS could not load. Check your internet connection and reload.');return;}
+ if(onlinePeer)onlinePeer.destroy();
+ onlineRole='guest';onlineLocalName=name;onlineRoomKey=id;
+ let saved=null;try{saved=JSON.parse(localStorage.getItem('btReconnect:'+id)||'null')}catch(e){}
+ onlineReconnectToken=saved?.token||'';onlinePeer=new Peer();onlineStatus('Connecting to host room…');
+ onlinePeer.on('open',()=>{onlineConn=onlinePeer.connect(id,{reliable:true});wireOnlineConnection(onlineConn);});
+ onlinePeer.on('error',e=>onlineStatus('PeerJS error: '+(e.type||e.message||'connection failed')));
+}
 </script>
 </body></html>
 
@@ -762,3 +802,36 @@ function joinOnlineGame(){
 .space-info-description{padding:12px;background:#eef6fc;border-radius:10px;margin-top:10px;line-height:1.5;}
 @media(max-width:600px){.space{padding:3px 2px !important;gap:2px !important}.space .art{width:clamp(19px,4vw,27px) !important;height:clamp(18px,3.8vw,26px) !important;margin-top:10px !important}.space .tile-name{font-size:clamp(7px,1.6vw,10px) !important;min-height:2.3em !important;max-height:2.6em !important}.space .owner{font-size:clamp(6px,1.1vw,8px) !important;min-height:12px !important;padding:2px 1px !important}}
 </style>
+<script>
+/* Short 4-digit room codes: use a 6-character PeerJS ID internally (BT + code). */
+function hostOnlineGame(){
+ if(typeof Peer==='undefined'){onlineStatus('PeerJS could not load. Check your internet connection and reload.');return;}
+ disconnectOnline(); onlineRole='host';localPlayerId=0;onlinePeers=new Map();onlineRoster=[];
+ onlineHostName=(document.getElementById('onlineHostName')?.value||'Host').trim().slice(0,18)||'Host';onlineLocalName=onlineHostName;
+ onlineRoster.push({id:0,name:onlineHostName,connected:true,token:'host',kicked:false});
+ onlineRoomId='';onlineRoomKey='';let attempts=0;
+ function createCodePeer(){
+   const code=String(Math.floor(1000+Math.random()*9000));const peerId='BT'+code;
+   onlineStatus('Creating room '+code+'…');onlinePeer=new Peer(peerId);
+   onlinePeer.on('open',()=>{onlineRoomId=code;onlineRoomKey=peerId;const e=document.getElementById('hostRoomCode');
+     if(e)e.innerHTML='Room code: <strong style="font-size:1.25em;letter-spacing:3px">'+code+'</strong> <button class="secondary" onclick="navigator.clipboard?.writeText('+JSON.stringify(code)+')">Copy code</button><p>Share this 4-digit code with friends.</p>';
+     onlineStatus('Room ready. Share the 4-digit code.');onlineRenderLobby();onlineEnsureTools();});
+   onlinePeer.on('connection',conn=>{onlinePeers.set(conn.peer,conn);conn.on('data',m=>onlineHostHandle(conn,m));conn.on('close',()=>{let pl=onlineRoster.find(x=>x.peerId===conn.peer);if(pl){pl.connected=false;onlinePeers.delete(conn.peer);onlineBroadcast({type:'roster',roster:onlineRosterPayload()});onlineRenderLobby();}})});
+   onlinePeer.on('error',e=>{if(e.type==='unavailable-id'&&attempts++<8){onlinePeer.destroy();createCodePeer();}else onlineStatus('PeerJS error: '+(e.type||e.message||'connection failed'));});
+ }
+ createCodePeer();
+}
+function joinOnlineGame(){
+ let code=(document.getElementById('joinRoomCode')?.value||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6);
+ const name=(document.getElementById('onlineGuestName')?.value||'Player').trim().slice(0,18)||'Player';
+ if(!/^\d{4}$/.test(code)){onlineStatus('Enter the 4-digit room code.');return;}
+ if(typeof Peer==='undefined'){onlineStatus('PeerJS could not load. Check your internet connection and reload.');return;}
+ if(onlinePeer)onlinePeer.destroy();onlineRole='guest';onlineLocalName=name;onlineRoomKey='BT'+code;
+ let saved=null;try{saved=JSON.parse(localStorage.getItem('btReconnect:'+onlineRoomKey)||'null')}catch(e){}
+ onlineReconnectToken=saved?.token||'';onlinePeer=new Peer();onlineStatus('Connecting to room '+code+'…');
+ onlinePeer.on('open',()=>{onlineConn=onlinePeer.connect('BT'+code,{reliable:true});wireOnlineConnection(onlineConn);});
+ onlinePeer.on('error',e=>onlineStatus('PeerJS error: '+(e.type||e.message||'connection failed')));
+}
+// Keep join code field constrained to six characters, while accepting the 4-digit room code.
+(function(){const f=document.getElementById('joinRoomCode');if(f){f.maxLength=6;f.placeholder='4-digit code';f.addEventListener('input',()=>{f.value=f.value.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6);});}})();
+</script>
