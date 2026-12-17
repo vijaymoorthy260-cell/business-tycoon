@@ -835,3 +835,100 @@ function joinOnlineGame(){
 // Keep join code field constrained to six characters, while accepting the 4-digit room code.
 (function(){const f=document.getElementById('joinRoomCode');if(f){f.maxLength=6;f.placeholder='4-digit code';f.addEventListener('input',()=>{f.value=f.value.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,6);});}})();
 </script>
+
+<script id="online-multiplayer-final-fix">
+/* Online multiplayer control/sync fix.
+   Host owns authoritative room state. Guest submits state only while acting on their assigned turn.
+   All clients render the host-broadcast snapshot and derive button access from their seat. */
+function canControlTurn(){
+ return onlineRole==='offline' || (!!state && Number.isInteger(localPlayerId) && state.turn===localPlayerId);
+}
+const __onlineRenderOriginal = render;
+render = function(){
+ __onlineRenderOriginal();
+ if(!state)return;
+ const permitted=canControlTurn();
+ const p=current();
+ const roll=document.getElementById('rollBtn');
+ const end=document.getElementById('endBtn');
+ const act=document.getElementById('actionBtn');
+ if(roll)roll.disabled=!permitted||turnRolled||rollingInProgress||p.bankrupt||!!p.debt||state.finished;
+ if(end)end.disabled=!permitted||!turnRolled||rollingInProgress||!!p.debt||state.finished;
+ if(act)act.disabled=!permitted||actionUsed||p.bankrupt||state.finished;
+ const notice=document.getElementById('onlineTurnNotice');
+ if(notice&&onlineRole!=='offline'){
+   notice.textContent=permitted?'Your turn — you control '+(localPlayerId+1)+'.':'Waiting for '+(p?.name||'the active player')+'.';
+ }
+};
+function applyOnlineState(data){
+ if(!data?.state||!Array.isArray(data.state.players))return;
+ onlineSyncing=true;
+ state=data.state;turnRolled=!!data.turnRolled;actionUsed=!!data.actionUsed;rollingInProgress=false;
+ try{localStorage.setItem('businessTycoonSave',JSON.stringify({state,turnRolled,actionUsed}))}catch(e){}
+ render();onlineSyncing=false;
+}
+function sendOnlineState(){
+ if(!state||onlineSyncing)return;
+ const payload={state,turnRolled,actionUsed};
+ if(onlineRole==='host')onlineBroadcast({type:'state',payload});
+ else if(onlineRole==='guest'&&onlineConn?.open&&canControlTurn())
+   onlineSend(onlineConn,{type:'state',payload,actor:localPlayerId});
+}
+function save(){
+ try{localStorage.setItem('businessTycoonSave',JSON.stringify({state,turnRolled,actionUsed}))}catch(e){}
+ if(onlineSyncing||!onlineReady||!state)return;
+ if(onlineRole==='host')sendOnlineState();
+ else if(onlineRole==='guest'&&canControlTurn())sendOnlineState();
+}
+function onlineHostHandle(conn,msg){
+ if(!msg)return;
+ if(msg.type==='join'||msg.type==='resume'){
+   let p=msg.type==='resume'?onlineRoster.find(x=>x.token===msg.token&&!x.kicked):null;
+   if(msg.type==='resume'&&!p){onlineSend(conn,{type:'reject',reason:'Reconnect token invalid or seat was removed.'});return;}
+   if(msg.type==='join'){
+     let seat=onlineRoster.findIndex(x=>x.id!==0&&x.kicked);
+     if(seat<0)seat=onlineRoster.length;
+     if(seat>=6){onlineSend(conn,{type:'reject',reason:'Room is full (maximum 6 players).'});return;}
+     p={id:seat,name:String(msg.name||'Player').slice(0,18),connected:false,kicked:false,token:Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2)};
+     onlineRoster[seat]=p;
+   }
+   if(p.peerId&&p.peerId!==conn.peer)onlinePeers.get(p.peerId)?.close();
+   p.peerId=conn.peer;p.connected=true;onlinePeers.set(conn.peer,conn);
+   onlineSend(conn,{type:'assigned',seat:p.id,token:p.token,roster:onlineRosterPayload()});
+   onlineBroadcast({type:'roster',roster:onlineRosterPayload()});onlineRenderLobby();onlineEnsureTools();
+   if(state)onlineSend(conn,{type:'state',payload:{state,turnRolled,actionUsed}});
+   return;
+ }
+ if(msg.type==='state'){
+   const actor=msg.actor,payload=msg.payload;
+   const rosterPlayer=onlineRoster.find(x=>x.id===actor&&x.peerId===conn.peer&&!x.kicked);
+   if(!rosterPlayer||!Number.isInteger(actor)||actor<1||!state||state.turn!==actor||!payload?.state||payload.state.players?.length!==state.players.length||payload.state.turn!==actor)return;
+   onlineSyncing=true;state=payload.state;turnRolled=!!payload.turnRolled;actionUsed=!!payload.actionUsed;onlineSyncing=false;
+   render();save();onlineBroadcast({type:'state',payload:{state,turnRolled,actionUsed}});return;
+ }
+ if(msg.type==='chat'){onlineReceiveChat(msg.message);return;}
+ if(msg.type==='bid'&&onlineActiveBid&&msg.pollId===onlineActiveBid.id){onlineReceiveBid(msg.bid);}
+}
+function wireOnlineConnection(conn){
+ onlineConn=conn;
+ conn.on('open',()=>{
+   onlineReady=true;
+   onlineStatus('Connected. Joining room…');
+   onlineSend(conn,onlineReconnectToken?{type:'resume',token:onlineReconnectToken,name:onlineLocalName}:{type:'join',name:onlineLocalName});
+ });
+ conn.on('data',m=>{
+   if(!m)return;
+   if(m.type==='reject'){onlineStatus(m.reason||'Room unavailable');return;}
+   if(m.type==='assigned'){localPlayerId=m.seat;onlineReconnectToken=m.token||onlineReconnectToken;onlinePersistReconnect();onlineRoster=m.roster||[];onlineStatus('Joined as '+onlineLocalName+' (Player '+(localPlayerId+1)+')');onlineRenderLobby();onlineEnsureTools();}
+   else if(m.type==='roster'){onlineRoster=m.roster||[];onlineRenderLobby();}
+   else if(m.type==='state'){applyOnlineState(m.payload);onlineStatus(state?.turn===localPlayerId?'Your turn — game synced.':'Game synced; waiting for your turn.');}
+   else if(m.type==='chat')onlineReceiveChat(m.message);
+   else if(m.type==='bid-poll'){onlineActiveBid={id:m.poll.id,property:m.poll.property,bids:{}};onlineShowBidPoll(onlineActiveBid);}
+   else if(m.type==='bid-update'){if(onlineActiveBid){onlineActiveBid.bids=Object.fromEntries((m.bids||[]).map(b=>[b.id,b]));onlineRenderBidResults();}}
+   else if(m.type==='bid-result'){let w=m.winner;alert(w?w.name+' wins the bid with ₹'+Number(w.amount).toLocaleString('en-IN'):'No bids received.');document.getElementById('onlineBidPoll')?.remove();onlineActiveBid=null;}
+   else if(m.type==='kicked'){alert('The host removed you from the room.');disconnectOnline();}
+ });
+ conn.on('close',()=>{onlineReady=false;onlineStatus('Disconnected. Rejoin using the same room code.');});
+ conn.on('error',()=>onlineStatus('Connection error.'));
+}
+</script>
