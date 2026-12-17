@@ -336,7 +336,7 @@ button{border-radius:12px}
 </style><style>#onlineBtn{background:linear-gradient(#ffe27a,#f3b52c);color:#4b3500;text-shadow:none;box-shadow:0 4px 0 #b87c12}</style></head>
 <body><main class="app"><header class="top"><div><div class="brand">🏙️ BUSINESS TYCOON</div><div class="sub">INDIAN BUSINESS EDITION · BUILD · INVEST · EXPAND · DOMINATE</div></div><div class="actions top-actions"><button class="gold" id="onlineBtn" onclick="openOnlineLobby()">🌐 Online</button><button class="secondary" id="rankingsBtn">🏆 Rankings</button><button class="danger" id="endGameBtn">End game</button><button class="secondary" id="newGameBtn">New game</button><button class="secondary" id="rulesBtn">Rules</button></div></header>
 <div class="layout"><section class="board-wrap"><div class="board" id="board"></div></section><aside class="sidebar">
-<section class="panel"><h2>Players & cash</h2><div id="players"></div></section><section class="panel wide"><h2>Business portfolio</h2><div id="portfolio" class="property-list"><span class="muted">Properties will appear here.</span></div></section><section class="panel wide"><h2>Game history</h2><div class="log" id="log"><div>Welcome to Business Tycoon.</div></div></section></aside></div><div class="footer">2–6 players · Offline or free peer-to-peer online play · Clear ownership and player-position tracker</div></main>
+<section class="panel"><h2>Players & cash</h2><div id="players"></div></section><section class="panel"><h2>💬 Online chat</h2><div id="onlineChatMessages" class="log" style="height:150px;overflow:auto;max-height:220px"><div class="muted">Connect to an online room to chat.</div></div><div class="field" style="display:flex;gap:6px;margin-top:8px"><input id="onlineChatInput" maxlength="240" placeholder="Type a message…" style="min-width:0;flex:1"><button class="secondary" onclick="onlineSendChat()">Send</button></div></section><section class="panel wide"><h2>Business portfolio</h2><div id="portfolio" class="property-list"><span class="muted">Properties will appear here.</span></div></section><section class="panel wide"><h2>Game history</h2><div class="log" id="log"><div>Welcome to Business Tycoon.</div></div></section></aside></div><div class="footer">2–6 players · Offline or free peer-to-peer online play · Clear ownership and player-position tracker</div></main>
 <div class="modal" id="modal"><div class="dialog" id="dialog"></div></div>
 <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
 <script>
@@ -602,6 +602,11 @@ function hostOnlineGame(){
        try{localStorage.setItem('businessTycoonSave',JSON.stringify({state,turnRolled,actionUsed}))}catch(e){}
        render();sendOnlineState();return;
      }
+     if(msg?.type==='chat'){
+       const sender=onlineRoster.find(x=>x.peerId===conn.peer);if(!sender)return;
+       const chat={type:'chat',name:sender.name,text:String(msg.text||'').slice(0,240),time:Date.now()};
+       onlineShowChat(chat);onlineAllConnections().forEach(c=>{if(c.peer!==conn.peer&&c.open)try{c.send(chat)}catch(e){}});return;
+     }
      if(msg?.type==='join'){
        const existing=onlineRoster.find(x=>x.peerId===conn.peer);if(existing)return;
        const seat=onlineRoster.length;
@@ -633,6 +638,7 @@ function wireOnlineConnection(conn){
  conn.on('data',msg=>{
    if(!msg)return;
    if(msg.type==='reject'){onlineStatus(msg.reason||'Room unavailable');return;}
+   if(msg.type==='chat'){onlineShowChat(msg);return;}
    if(msg.type==='assigned'){onlineReady=true;localPlayerId=msg.seat;onlineRoster=msg.roster||[];onlineStatus('Joined as Player '+(localPlayerId+1));onlineRenderLobby();}
    else if(msg.type==='roster'){onlineRoster=msg.roster||[];onlineRenderLobby();}
    else if(msg.type==='state'&&onlineRole==='guest'){applyOnlineState(msg.payload);onlineStatus('Game synchronized · '+(state?.players?.[localPlayerId]?.name||'Your player'));}
@@ -669,6 +675,25 @@ function save(){
  if(onlineRole==='host')sendOnlineState();
  else if(onlineRole==='guest'&&onlineConn?.open)onlineConn.send({type:'state',payload:{state,turnRolled,actionUsed},actor:localPlayerId});
 }
+function onlineShowChat(msg){
+ const box=document.getElementById('onlineChatMessages');if(!box)return;
+ if(box.querySelector('.muted')&&box.children.length===1)box.innerHTML='';
+ const row=document.createElement('div');row.style.cssText='padding:4px 2px;border-bottom:1px solid #e5eaf0;overflow-wrap:anywhere';
+ const stamp=new Date(msg.time||Date.now()).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+ const who=document.createElement('b');who.textContent=(msg.name||'Player')+' · '+stamp+': ';
+ const body=document.createElement('span');body.textContent=String(msg.text||'').slice(0,240);
+ row.append(who,body);box.appendChild(row);box.scrollTop=box.scrollHeight;
+}
+function onlineSendChat(){
+ const input=document.getElementById('onlineChatInput');if(!input)return;
+ const text=input.value.trim();if(!text)return;
+ if(onlineRole==='offline'||!onlineReady){onlineShowChat({name:'System',text:'Connect to an online room before sending messages.'});return;}
+ const name=onlineRole==='host'?onlineHostName:(onlineRoster.find(p=>p.id===localPlayerId)?.name||onlineLocalName||'Player');
+ const msg={type:'chat',name,text:text.slice(0,240),time:Date.now()};
+ if(onlineRole==='host')onlineBroadcast(msg);else if(onlineConn?.open)onlineConn.send({type:'chat',text:msg.text});
+ onlineShowChat(msg);input.value='';input.focus();
+}
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&document.activeElement?.id==='onlineChatInput'){e.preventDefault();onlineSendChat();}});
 function disconnectOnline(){
  if(onlinePeer)onlinePeer.destroy();onlinePeer=null;onlineConn=null;onlinePeers=new Map();onlineReady=false;onlineRole='offline';onlineRoomId='';localPlayerId=null;onlineRoster=[];onlineStatus('Disconnected.');
 }
