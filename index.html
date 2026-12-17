@@ -932,3 +932,48 @@ function wireOnlineConnection(conn){
  conn.on('error',()=>onlineStatus('Connection error.'));
 }
 </script>
+<script id="bt-authoritative-action-layer">
+/* Host executes remote guest commands; clients never submit whole-state writes. */
+let __btExecutingRemote=false;
+const __btOriginalBlockWrongTurn=blockWrongTurn;
+blockWrongTurn=function(){if(__btExecutingRemote)return false;if(onlineRole==='guest'){return true;}return __btOriginalBlockWrongTurn();};
+const __btActionNames=new Set(['roll','endTurn','buy','mortgage','redeem','deposit','withdraw','upgrade','sellUpgrade','declareBankrupt','payDebt','useDepositForDebt','takeLoan','repayLoan','buyProtection','useProtection','playerActions']);
+const __btOriginalFns={};
+for(const n of __btActionNames){if(typeof window[n]==='function')__btOriginalFns[n]=window[n];}
+function __btSendAction(name,args){
+ if(onlineRole!=='guest'||!onlineConn?.open||!Number.isInteger(localPlayerId)){onlineStatus('Not connected to host.');return;}
+ onlineSend(onlineConn,{type:'action',name,args:Array.from(args||[]),actor:localPlayerId,requestId:Date.now()+Math.random()});
+ onlineStatus('Action sent to host…');
+}
+for(const n of __btActionNames){
+ const orig=__btOriginalFns[n];if(!orig)continue;
+ window[n]=function(...args){
+   if(onlineRole==='guest'){__btSendAction(n,args);return;}
+   return orig.apply(this,args);
+ };
+}
+const __btOldHostHandle=onlineHostHandle;
+onlineHostHandle=function(conn,msg){
+ if(msg?.type==='action'){
+   const seat=Number(msg.actor),player=onlineRoster.find(p=>p.id===seat&&p.peerId===conn.peer&&!p.kicked);
+   if(!player||!state||state.turn!==seat||!__btOriginalFns[msg.name]||!__btActionNames.has(msg.name)){
+     onlineSend(conn,{type:'action-rejected',reason:'Invalid player/action or not your turn.'});return;
+   }
+   __btExecutingRemote=true;
+   try{__btOriginalFns[msg.name].apply(window,Array.isArray(msg.args)?msg.args:[]);}
+   catch(e){console.error('Remote action failed',e);onlineSend(conn,{type:'action-rejected',reason:'Host could not process that action.'});}
+   finally{__btExecutingRemote=false;}
+   render();onlineBroadcast({type:'state',payload:{state,turnRolled,actionUsed}});
+   return;
+ }
+ return __btOldHostHandle(conn,msg);
+};
+const __btOldWire=wireOnlineConnection;
+wireOnlineConnection=function(conn){
+ __btOldWire(conn);
+ conn.on('data',m=>{
+   if(m?.type==='action-rejected')onlineStatus(m.reason||'Action rejected.');
+   if(m?.type==='state'&&onlineRole==='guest')applyOnlineState(m.payload);
+ });
+};
+</script>
